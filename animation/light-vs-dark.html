@@ -1,0 +1,798 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>빛과 어둠</title>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Serif+KR:wght@700;900&display=block" rel="stylesheet">
+<style>
+  html, body { margin: 0; background: #000; }
+  canvas { display: block; width: 100vw; height: auto; max-height: 100vh; object-fit: contain; }
+</style>
+</head>
+<body>
+<canvas id="c" width="1920" height="1080"></canvas>
+<script>
+// =====================================================================
+//  빛과 어둠 — 오리지널 판타지 공중전 애니메이션 (25초, 1920x1080)
+//  모든 장면은 render(t) 한 함수로 결정적으로 그려진다 (프레임 단위 녹화용).
+// =====================================================================
+const W = 1920, H = 1080, DURATION = 25;
+const cv = document.getElementById('c');
+const ctx = cv.getContext('2d');
+
+// ---------- 유틸 ----------
+const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
+const lerp = (a, b, k) => a + (b - a) * k;
+const smooth = k => { k = clamp(k); return k * k * (3 - 2 * k); };
+const easeOut = k => { k = clamp(k); return 1 - Math.pow(1 - k, 3); };
+const easeIn = k => { k = clamp(k); return k * k * k; };
+const seg = (t, a, b) => clamp((t - a) / (b - a));
+function rng(seed) { // mulberry32
+  return function () {
+    seed |= 0; seed = seed + 0x6D2B79F5 | 0;
+    let r = Math.imul(seed ^ seed >>> 15, 1 | seed);
+    r = r + Math.imul(r ^ r >>> 7, 61 | r) ^ r;
+    return ((r ^ r >>> 14) >>> 0) / 4294967296;
+  };
+}
+const hash = (n) => { const r = rng(n * 9973 + 17); return r(); };
+
+// 키프레임 [{t, x, y}] 사이를 부드럽게 보간
+function keyframes(list, t) {
+  if (t <= list[0].t) return { x: list[0].x, y: list[0].y };
+  for (let i = 0; i < list.length - 1; i++) {
+    const a = list[i], b = list[i + 1];
+    if (t <= b.t) {
+      const k = (b.ease || smooth)((t - a.t) / (b.t - a.t));
+      return { x: lerp(a.x, b.x, k), y: lerp(a.y, b.y, k) };
+    }
+  }
+  const l = list[list.length - 1];
+  return { x: l.x, y: l.y };
+}
+
+// ---------- 정적 데이터 (시드 고정) ----------
+const R = rng(42);
+const stars = Array.from({ length: 260 }, () => ({
+  x: R() * W * 1.2, y: R() * H * 0.75, r: R() * 1.8 + 0.3, p: R() * 6.28, s: R() * 2 + 1
+}));
+const clouds = Array.from({ length: 16 }, (_, i) => ({
+  x: R() * W * 1.6 - W * 0.3, y: 380 + R() * 620, sc: 0.6 + R() * 1.6,
+  depth: 0.2 + R() * 0.8, blobs: Array.from({ length: 7 }, () => ({ dx: (R() - 0.5) * 260, dy: (R() - 0.5) * 50, r: 50 + R() * 70 }))
+}));
+const islands = Array.from({ length: 6 }, (_, i) => ({
+  x: 150 + i * 330 + R() * 120, y: 640 + R() * 260, w: 120 + R() * 180, depth: 0.3 + R() * 0.5,
+  bob: R() * 6.28, trees: Math.floor(R() * 4) + 1, seed: Math.floor(R() * 1000)
+}));
+const mountainsFar = Array.from({ length: 40 }, (_, i) => 760 + Math.sin(i * 0.9) * 60 + R() * 90);
+const mountainsNear = Array.from({ length: 28 }, (_, i) => 880 + Math.sin(i * 1.3) * 50 + R() * 80);
+
+// ---------- 타임라인 ----------
+const CLASH1 = 9.2;          // 첫 충돌
+const BEAM_START = 18.0, BEAM_END = 21.6; // 빔 대결
+const FLASH = 21.6;          // 대폭발
+
+const lightKeys = [
+  { t: 0, x: 420, y: 1350 }, { t: 3.0, x: 420, y: 1350 },
+  { t: 6.0, x: 560, y: 560, ease: easeOut },
+  { t: 8.0, x: 600, y: 540 },
+  { t: CLASH1, x: 905, y: 545, ease: easeIn },
+  { t: 10.4, x: 470, y: 600, ease: easeOut },
+  { t: 15.0, x: 470, y: 600 },
+];
+const darkKeys = [
+  { t: 0, x: 1500, y: -300 }, { t: 3.6, x: 1500, y: -300 },
+  { t: 6.4, x: 1360, y: 520, ease: easeOut },
+  { t: 8.0, x: 1320, y: 540 },
+  { t: CLASH1, x: 1015, y: 545, ease: easeIn },
+  { t: 10.4, x: 1450, y: 500, ease: easeOut },
+  { t: 15.0, x: 1450, y: 500 },
+];
+
+// 투사체 교환 구간 (10.6 ~ 14.8)
+const shots = [];
+(function buildShots() {
+  const r = rng(7);
+  let tt = 10.7;
+  let n = 0;
+  while (tt < 14.4) {
+    const mode = n % 3; // 0: 빛 발사, 1: 어둠 발사, 2: 동시 발사(공중 충돌)
+    if (mode === 0 || mode === 2) shots.push({ t: tt, from: 'L', dur: 0.75, dodge: (r() - 0.5) * 160, collide: mode === 2 });
+    if (mode === 1 || mode === 2) shots.push({ t: tt, from: 'D', dur: 0.75, dodge: (r() - 0.5) * 160, collide: mode === 2 });
+    tt += 0.42 + r() * 0.18; n++;
+  }
+})();
+
+function dodgeY(t, side) {
+  // 투사체 구간에서 위아래로 회피 기동
+  const k = smooth(seg(t, 10.4, 10.9)) * (1 - smooth(seg(t, 14.6, 15.0)));
+  return k * (side === 'L' ? Math.sin(t * 3.1) * 110 + Math.sin(t * 7.3) * 25 : Math.sin(t * 2.7 + 1.5) * 110 + Math.sin(t * 6.1) * 25);
+}
+
+function warriorPos(side, t) {
+  let p;
+  if (t <= 15.0) {
+    p = keyframes(side === 'L' ? lightKeys : darkKeys, t);
+    p.y += dodgeY(t, side);
+  } else if (t <= 17.2) {
+    // 서로를 휘감으며 상승하는 나선 비행
+    const k = seg(t, 15.0, 17.2);
+    const start = side === 'L' ? { x: 470, y: 600 } : { x: 1450, y: 500 };
+    const cx = 960, cy = lerp(560, 420, smooth(k));
+    const rad = lerp(500, 220, smooth(k));
+    const a0 = side === 'L' ? Math.PI : 0;
+    const ang = a0 + smooth(k) * Math.PI * 3.0;
+    const orb = { x: cx + Math.cos(ang) * rad, y: cy + Math.sin(ang) * rad * 0.42 };
+    const blend = smooth(seg(t, 15.0, 15.5));
+    p = { x: lerp(start.x, orb.x, blend), y: lerp(start.y, orb.y, blend) };
+  } else {
+    // 나선 끝 위치 → 빔 대결 위치
+    const endOrb = warriorPos(side, 17.2);
+    const target = side === 'L' ? { x: 470, y: 540 } : { x: 1450, y: 540 };
+    const k = smooth(seg(t, 17.2, 18.0));
+    p = { x: lerp(endOrb.x, target.x, k), y: lerp(endOrb.y, target.y, k) };
+    // 폭발 후 뒤로 밀려남
+    const push = easeOut(seg(t, FLASH, FLASH + 1.4));
+    p.x += (side === 'L' ? -1 : 1) * push * 180;
+    p.y += push * -40;
+  }
+  // 미세한 호버링
+  p.y += Math.sin(t * 2.2 + (side === 'L' ? 0 : 2)) * 8;
+  return p;
+}
+
+function warriorVel(side, t) {
+  const a = warriorPos(side, t - 0.02), b = warriorPos(side, t + 0.02);
+  return { x: (b.x - a.x) / 0.04, y: (b.y - a.y) / 0.04 };
+}
+
+// ---------- 카메라 ----------
+function cameraShake(t) {
+  let s = 0;
+  s += 26 * Math.exp(-(t - CLASH1) * 5) * (t >= CLASH1 ? 1 : 0);
+  for (const sh of shots) {
+    const hitT = sh.collide ? sh.t + sh.dur / 2 : sh.t + sh.dur;
+    if (t >= hitT) s += 7 * Math.exp(-(t - hitT) * 8);
+  }
+  if (t > BEAM_START && t < FLASH) s += 4 + 14 * seg(t, BEAM_START, FLASH);
+  if (t >= FLASH) s += 40 * Math.exp(-(t - FLASH) * 2.5);
+  const r = rng(Math.floor(t * 60) + 3);
+  return { x: (r() - 0.5) * s, y: (r() - 0.5) * s };
+}
+
+// ---------- 배경 ----------
+function drawSky(t, camX) {
+  // 세로 그라데이션 (공통)
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, '#120a2a');
+  g.addColorStop(0.55, '#3b2357');
+  g.addColorStop(1, '#6b3e5e');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+
+  // 왼쪽: 새벽빛 / 오른쪽: 밤의 보랏빛
+  const split = 960 + Math.sin(t * 0.3) * 40 - camX * 0.1;
+  const hg = ctx.createLinearGradient(0, 0, W, 0);
+  hg.addColorStop(0, 'rgba(255,190,110,0.85)');
+  hg.addColorStop(clamp((split - 380) / W), 'rgba(255,160,100,0.45)');
+  hg.addColorStop(clamp(split / W), 'rgba(160,90,160,0.0)');
+  hg.addColorStop(clamp((split + 380) / W), 'rgba(60,20,110,0.35)');
+  hg.addColorStop(1, 'rgba(20,0,50,0.7)');
+  ctx.fillStyle = hg; ctx.fillRect(0, 0, W, H);
+
+  // 태양 (왼쪽)
+  const sx = 260 - camX * 0.05, sy = 300;
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  let sg = ctx.createRadialGradient(sx, sy, 0, sx, sy, 520);
+  sg.addColorStop(0, 'rgba(255,240,200,0.95)');
+  sg.addColorStop(0.12, 'rgba(255,210,140,0.6)');
+  sg.addColorStop(0.4, 'rgba(255,150,80,0.15)');
+  sg.addColorStop(1, 'rgba(255,120,60,0)');
+  ctx.fillStyle = sg; ctx.fillRect(0, 0, W, H);
+  // 햇살
+  ctx.translate(sx, sy);
+  for (let i = 0; i < 14; i++) {
+    const a = i / 14 * Math.PI * 2 + t * 0.05;
+    const len = 900 + Math.sin(t * 0.8 + i) * 120;
+    ctx.rotate(0);
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(Math.cos(a - 0.035) * len, Math.sin(a - 0.035) * len);
+    ctx.lineTo(Math.cos(a + 0.035) * len, Math.sin(a + 0.035) * len);
+    ctx.closePath();
+    const rg = ctx.createRadialGradient(0, 0, 0, 0, 0, len);
+    rg.addColorStop(0, 'rgba(255,230,170,0.18)');
+    rg.addColorStop(1, 'rgba(255,230,170,0)');
+    ctx.fillStyle = rg; ctx.fill();
+  }
+  ctx.restore();
+
+  // 달 (오른쪽)
+  const mx = 1660 - camX * 0.05, my = 230;
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  const mg = ctx.createRadialGradient(mx, my, 0, mx, my, 300);
+  mg.addColorStop(0, 'rgba(200,160,255,0.5)');
+  mg.addColorStop(1, 'rgba(120,60,200,0)');
+  ctx.fillStyle = mg; ctx.fillRect(mx - 300, my - 300, 600, 600);
+  ctx.restore();
+  ctx.fillStyle = '#e9dcff';
+  ctx.beginPath(); ctx.arc(mx, my, 70, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#2a1650';
+  ctx.beginPath(); ctx.arc(mx + 28, my - 14, 64, 0, Math.PI * 2); ctx.fill();
+
+  // 별 (오른쪽일수록 밝게)
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  for (const s of stars) {
+    const x = ((s.x - camX * 0.08) % (W * 1.2) + W * 1.2) % (W * 1.2) - W * 0.1;
+    const side = clamp((x - split + 200) / 700);
+    const tw = 0.5 + 0.5 * Math.sin(t * s.s + s.p);
+    const a = side * (0.35 + 0.65 * tw) * (1 - s.y / (H * 0.9));
+    if (a <= 0.01) continue;
+    ctx.fillStyle = `rgba(230,215,255,${a})`;
+    ctx.beginPath(); ctx.arc(x, s.y, s.r, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawSpire(t, camX) {
+  // 멀리 보이는 갈라진 첨탑
+  const x = 960 - camX * 0.15, base = 900;
+  ctx.save();
+  ctx.fillStyle = 'rgba(40,22,60,0.75)';
+  // 아래 조각
+  ctx.beginPath();
+  ctx.moveTo(x - 70, base); ctx.lineTo(x - 40, 520); ctx.lineTo(x - 10, 500);
+  ctx.lineTo(x + 5, 540); ctx.lineTo(x + 35, 515); ctx.lineTo(x + 70, base);
+  ctx.closePath(); ctx.fill();
+  // 떠 있는 윗 조각
+  const fy = 380 + Math.sin(t * 0.7) * 10;
+  ctx.beginPath();
+  ctx.moveTo(x - 36, fy + 100); ctx.lineTo(x - 12, fy + 85); ctx.lineTo(x + 4, fy + 110);
+  ctx.lineTo(x + 32, fy + 92); ctx.lineTo(x + 6, fy - 170); ctx.closePath(); ctx.fill();
+  // 틈새 빛
+  ctx.globalCompositeOperation = 'lighter';
+  const gg = ctx.createRadialGradient(x, fy + 120, 0, x, fy + 120, 160);
+  gg.addColorStop(0, 'rgba(255,220,255,0.35)');
+  gg.addColorStop(1, 'rgba(255,220,255,0)');
+  ctx.fillStyle = gg; ctx.fillRect(x - 160, fy - 40, 320, 320);
+  ctx.restore();
+}
+
+function drawMountains(heights, baseColor, parallax, camX, yOff) {
+  const step = W * 1.3 / (heights.length - 1);
+  ctx.fillStyle = baseColor;
+  ctx.beginPath();
+  ctx.moveTo(-200, H);
+  for (let i = 0; i < heights.length; i++) {
+    ctx.lineTo(-200 + i * step - camX * parallax, heights[i] + yOff);
+  }
+  ctx.lineTo(W + 400, H); ctx.closePath(); ctx.fill();
+}
+
+function drawCloud(c, t, camX, front) {
+  const x = ((c.x + t * 18 * c.depth - camX * c.depth) % (W * 1.6) + W * 1.6) % (W * 1.6) - W * 0.3;
+  const leftness = 1 - clamp(x / W);
+  ctx.save();
+  ctx.translate(x, c.y);
+  ctx.scale(c.sc, c.sc * 0.8);
+  const a = front ? 0.22 : 0.35 * c.depth;
+  const col = `rgba(${Math.round(lerp(120, 255, leftness))},${Math.round(lerp(90, 200, leftness))},${Math.round(lerp(170, 170, leftness))},${a})`;
+  const rr = Math.round(lerp(120, 255, leftness)), gg = Math.round(lerp(90, 200, leftness)), bb = 170;
+  for (const b of c.blobs) {
+    const g = ctx.createRadialGradient(b.dx, b.dy, 0, b.dx, b.dy, b.r * 1.3);
+    g.addColorStop(0, `rgba(${rr},${gg},${bb},${a})`);
+    g.addColorStop(0.6, `rgba(${rr},${gg},${bb},${a * 0.6})`);
+    g.addColorStop(1, `rgba(${rr},${gg},${bb},0)`);
+    ctx.fillStyle = g;
+    ctx.fillRect(b.dx - b.r * 1.3, b.dy - b.r * 1.3, b.r * 2.6, b.r * 2.6);
+  }
+  ctx.restore();
+}
+
+function drawIsland(is, t, camX) {
+  const x = is.x - camX * is.depth;
+  const y = is.y + Math.sin(t * 0.8 + is.bob) * 12;
+  const w = is.w * (0.6 + is.depth * 0.6);
+  const leftness = 1 - clamp(x / W);
+  ctx.save();
+  ctx.translate(x, y);
+  // 바위 몸통
+  const rk = rng(is.seed);
+  ctx.fillStyle = `rgb(${Math.round(lerp(40, 90, leftness))},${Math.round(lerp(28, 55, leftness))},${Math.round(lerp(60, 60, leftness))})`;
+  ctx.beginPath();
+  ctx.moveTo(-w / 2, 0);
+  const n = 7;
+  for (let i = 1; i < n; i++) {
+    const px = -w / 2 + w * i / n;
+    const py = (1 - Math.abs(i / n - 0.5) * 2) * w * 0.7 + rk() * 20;
+    ctx.lineTo(px, py);
+  }
+  ctx.lineTo(w / 2, 0); ctx.closePath(); ctx.fill();
+  // 윗면 풀
+  ctx.fillStyle = `rgb(${Math.round(lerp(50, 120, leftness))},${Math.round(lerp(60, 140, leftness))},${Math.round(lerp(90, 70, leftness))})`;
+  ctx.beginPath(); ctx.ellipse(0, 0, w / 2 + 6, 14, 0, 0, Math.PI * 2); ctx.fill();
+  // 나무
+  for (let i = 0; i < is.trees; i++) {
+    const tx = (rk() - 0.5) * w * 0.7, th = 30 + rk() * 40;
+    ctx.fillStyle = 'rgba(30,20,40,0.9)';
+    ctx.fillRect(tx - 2, -th * 0.5, 4, th * 0.5);
+    ctx.beginPath(); ctx.ellipse(tx, -th * 0.6, th * 0.3, th * 0.4, 0, 0, Math.PI * 2); ctx.fill();
+  }
+  // 떠오르는 빛 입자
+  ctx.globalCompositeOperation = 'lighter';
+  for (let i = 0; i < 4; i++) {
+    const ph = (t * 0.3 + i / 4 + is.bob) % 1;
+    ctx.fillStyle = `rgba(255,230,180,${0.5 * (1 - ph)})`;
+    ctx.beginPath(); ctx.arc((hash(is.seed + i) - 0.5) * w * 0.8, w * 0.5 + ph * 90, 2.5, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.restore();
+}
+
+// ---------- 전사 ----------
+const PAL = {
+  L: { skin: '#ffe9cf', armor: '#f3c04f', armor2: '#fff4d0', cloth: '#ffffff', wing: [255, 248, 225], glow: [255, 210, 110], hair: '#fff1b8', weapon: [255, 245, 200] },
+  D: { skin: '#d9c6e8', armor: '#5a2a8a', armor2: '#9b5ae0', cloth: '#1a0d26', wing: [40, 18, 60], glow: [170, 80, 255], hair: '#1c0e2e', weapon: [200, 120, 255] },
+};
+
+function rgba(c, a) { return `rgba(${c[0]},${c[1]},${c[2]},${a})`; }
+
+function drawWing(p, flap, front, len) {
+  // 깃털 여러 장으로 된 날개 (어깨 기준, 뒤쪽 = -x 방향)
+  const feathers = 9;
+  for (let i = feathers - 1; i >= 0; i--) {
+    const k = i / (feathers - 1);
+    const ang = -Math.PI * 0.62 - k * 1.25 + flap * (0.55 - k * 0.25);
+    const L = len * (1.0 - k * 0.42);
+    const ex = Math.cos(ang) * L, ey = Math.sin(ang) * L;
+    const nx = -Math.sin(ang) * 14 * (1 - k * 0.4), ny = Math.cos(ang) * 14 * (1 - k * 0.4);
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.quadraticCurveTo(ex * 0.5 + nx, ey * 0.5 + ny, ex, ey);
+    ctx.quadraticCurveTo(ex * 0.5 - nx, ey * 0.5 - ny, 0, 0);
+    const shade = front ? 1 : 0.6;
+    ctx.fillStyle = rgba(p.wing.map(v => Math.round(v * shade)), 0.95);
+    ctx.fill();
+  }
+}
+
+function drawWarrior(side, t, x, y, opts = {}) {
+  const p = PAL[side];
+  const facing = side === 'L' ? 1 : -1;
+  const vel = warriorVel(side, t);
+  const speed = Math.hypot(vel.x, vel.y);
+  const tilt = clamp(vel.x * facing / 2500, -0.35, 0.55) + clamp(vel.y / 3000, -0.3, 0.3) * facing;
+  const flapSpeed = 7 + clamp(speed / 300, 0, 6);
+  const flap = Math.sin(t * flapSpeed + (side === 'L' ? 0 : 1.3));
+  const S = opts.scale || 1;
+
+  // 잔상 트레일
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  for (let i = 1; i <= 14; i++) {
+    const q = warriorPos(side, t - i * 0.025);
+    const a = 0.22 * (1 - i / 15) * clamp(speed / 900);
+    if (a < 0.01) continue;
+    const g = ctx.createRadialGradient(q.x, q.y, 0, q.x, q.y, 50);
+    g.addColorStop(0, rgba(p.glow, a));
+    g.addColorStop(1, rgba(p.glow, 0));
+    ctx.fillStyle = g;
+    ctx.fillRect(q.x - 50, q.y - 50, 100, 100);
+  }
+  ctx.restore();
+
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(facing * S, S);
+  ctx.rotate(tilt);
+
+  // 오라
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  const auraA = 0.35 + 0.15 * Math.sin(t * 6) + (opts.charge || 0) * 0.5;
+  const ag = ctx.createRadialGradient(0, -10, 0, 0, -10, 190 + (opts.charge || 0) * 80);
+  ag.addColorStop(0, rgba(p.glow, auraA));
+  ag.addColorStop(0.5, rgba(p.glow, auraA * 0.3));
+  ag.addColorStop(1, rgba(p.glow, 0));
+  ctx.fillStyle = ag;
+  ctx.fillRect(-300, -300, 600, 600);
+  ctx.restore();
+
+  // 뒷날개
+  ctx.save(); ctx.translate(-8, -38); drawWing(p, flap * 0.9 - 0.1, false, 150); ctx.restore();
+
+  // 망토
+  const capeWave = Math.sin(t * 9) * 8;
+  ctx.fillStyle = p.cloth;
+  ctx.beginPath();
+  ctx.moveTo(-10, -42);
+  ctx.quadraticCurveTo(-60, -10 + capeWave, -95, 25 + capeWave * 1.5);
+  ctx.lineTo(-70, 40 - capeWave);
+  ctx.quadraticCurveTo(-30, 10, -6, 10);
+  ctx.closePath(); ctx.fill();
+
+  // 다리 (비행 자세: 뒤로 뻗음)
+  ctx.strokeStyle = p.armor; ctx.lineCap = 'round';
+  ctx.lineWidth = 13;
+  ctx.beginPath(); ctx.moveTo(-2, 14); ctx.quadraticCurveTo(-25, 45, -55, 55 + flap * 3); ctx.stroke();
+  ctx.lineWidth = 12;
+  ctx.beginPath(); ctx.moveTo(6, 14); ctx.quadraticCurveTo(-12, 52, -38, 70 - flap * 3); ctx.stroke();
+
+  // 몸통 갑옷
+  ctx.fillStyle = p.armor;
+  ctx.beginPath();
+  ctx.moveTo(-17, -46); ctx.lineTo(19, -46); ctx.lineTo(14, 18); ctx.lineTo(-11, 18); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = p.armor2;
+  ctx.beginPath(); ctx.moveTo(-6, -40); ctx.lineTo(10, -40); ctx.lineTo(2, -14); ctx.closePath(); ctx.fill();
+  // 어깨 보호대
+  ctx.fillStyle = p.armor2;
+  ctx.beginPath(); ctx.ellipse(10, -44, 14, 9, -0.3, 0, Math.PI * 2); ctx.fill();
+
+  // 머리
+  ctx.fillStyle = p.skin;
+  ctx.beginPath(); ctx.arc(4, -64, 15, 0, Math.PI * 2); ctx.fill();
+  // 머리카락 (휘날림)
+  ctx.fillStyle = p.hair;
+  ctx.beginPath();
+  ctx.moveTo(18, -72);
+  ctx.quadraticCurveTo(4, -86, -12, -74);
+  ctx.quadraticCurveTo(-34, -70 + capeWave * 0.5, -48, -58 + capeWave);
+  ctx.quadraticCurveTo(-26, -60, -10, -56);
+  ctx.closePath(); ctx.fill();
+  // 눈 빛
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  ctx.fillStyle = rgba(p.glow, 1);
+  ctx.beginPath(); ctx.arc(13, -65, 2.6, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+
+  // 팔 + 무기
+  const armAng = opts.armAng !== undefined ? opts.armAng : -0.2 + Math.sin(t * 3) * 0.1;
+  ctx.save();
+  ctx.translate(12, -40);
+  ctx.rotate(armAng);
+  ctx.strokeStyle = p.skin; ctx.lineWidth = 9;
+  ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(40, 6); ctx.stroke();
+  // 무기
+  ctx.translate(42, 6);
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  ctx.shadowColor = rgba(p.weapon, 1); ctx.shadowBlur = 25;
+  if (side === 'L') {
+    // 빛의 검
+    ctx.strokeStyle = rgba(p.weapon, 1); ctx.lineWidth = 7;
+    ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(-4, -120); ctx.stroke();
+    ctx.lineWidth = 3; ctx.strokeStyle = '#ffffff';
+    ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(-4, -118); ctx.stroke();
+  } else {
+    // 어둠의 낫창
+    ctx.strokeStyle = rgba(p.weapon, 1); ctx.lineWidth = 5;
+    ctx.beginPath(); ctx.moveTo(0, 40); ctx.lineTo(0, -110); ctx.stroke();
+    ctx.lineWidth = 6;
+    ctx.beginPath(); ctx.moveTo(0, -110); ctx.quadraticCurveTo(45, -120, 60, -70); ctx.stroke();
+  }
+  ctx.restore();
+  ctx.fillStyle = p.armor; ctx.fillRect(-10, -4, 20, 8); // 손잡이 가드
+  ctx.restore();
+
+  // 앞날개
+  ctx.save(); ctx.translate(2, -40); drawWing(p, flap, true, 170); ctx.restore();
+
+  ctx.restore();
+}
+
+// 손(무기 끝) 대략 위치
+function handPos(side, t) {
+  const p = warriorPos(side, t);
+  const f = side === 'L' ? 1 : -1;
+  return { x: p.x + f * 60, y: p.y - 40 };
+}
+
+// ---------- 효과 ----------
+function glowBall(x, y, r, col, a) {
+  const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+  g.addColorStop(0, `rgba(255,255,255,${a})`);
+  g.addColorStop(0.25, rgba(col, a * 0.9));
+  g.addColorStop(1, rgba(col, 0));
+  ctx.fillStyle = g;
+  ctx.fillRect(x - r, y - r, r * 2, r * 2);
+}
+
+function burst(t, t0, x, y, col, n, power, seed) {
+  const dt = t - t0;
+  const life = 1.1;
+  if (dt < 0 || dt > life) return;
+  const r = rng(seed);
+  const k = dt / life;
+  // 충격파 링
+  ctx.strokeStyle = rgba(col, 0.7 * (1 - k));
+  ctx.lineWidth = 6 * (1 - k) + 1;
+  ctx.beginPath(); ctx.arc(x, y, easeOut(k) * power * 1.4, 0, Math.PI * 2); ctx.stroke();
+  // 섬광
+  glowBall(x, y, power * (0.5 + k), col, 0.9 * Math.pow(1 - k, 2));
+  // 파편
+  for (let i = 0; i < n; i++) {
+    const a = r() * Math.PI * 2, s = (0.3 + r()) * power * 1.6;
+    const d = easeOut(k) * s;
+    const px = x + Math.cos(a) * d, py = y + Math.sin(a) * d + k * k * 60;
+    const tail = 18 * (1 - k);
+    ctx.strokeStyle = rgba(col, 1 - k);
+    ctx.lineWidth = 2.5;
+    ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(px - Math.cos(a) * tail, py - Math.sin(a) * tail); ctx.stroke();
+  }
+}
+
+function drawShots(t) {
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  shots.forEach((s, idx) => {
+    const src = handPos(s.from, s.t);
+    const tgtSide = s.from === 'L' ? 'D' : 'L';
+    const tgt0 = warriorPos(tgtSide, s.t + s.dur);
+    const tgt = { x: tgt0.x, y: tgt0.y + s.dodge };
+    let endT = s.t + s.dur, end = tgt;
+    if (s.collide) {
+      const other = handPos(tgtSide, s.t);
+      end = { x: (src.x + other.x) / 2, y: (src.y + other.y) / 2 };
+      endT = s.t + s.dur / 2;
+    }
+    const col = PAL[s.from].glow;
+    if (t >= s.t && t < endT) {
+      const k = (t - s.t) / (endT - s.t);
+      const arc = Math.sin(k * Math.PI) * (s.from === 'L' ? -60 : 60) * (s.collide ? 0.3 : 1);
+      const x = lerp(src.x, end.x, k), y = lerp(src.y, end.y, k) + arc;
+      // 꼬리
+      for (let i = 1; i < 8; i++) {
+        const kk = Math.max(0, k - i * 0.03);
+        const ax = Math.sin(kk * Math.PI) * (s.from === 'L' ? -60 : 60) * (s.collide ? 0.3 : 1);
+        glowBall(lerp(src.x, end.x, kk), lerp(src.y, end.y, kk) + ax, 26 - i * 2.5, col, 0.35 * (1 - i / 8));
+      }
+      if (s.from === 'L') {
+        glowBall(x, y, 46, col, 1);
+      } else {
+        // 어둠의 수정 파편
+        const ang = Math.atan2(end.y - src.y, end.x - src.x);
+        ctx.save(); ctx.translate(x, y); ctx.rotate(ang + t * 10);
+        ctx.fillStyle = rgba([220, 160, 255], 0.95);
+        ctx.beginPath(); ctx.moveTo(26, 0); ctx.lineTo(0, 9); ctx.lineTo(-18, 0); ctx.lineTo(0, -9); ctx.closePath(); ctx.fill();
+        ctx.restore();
+        glowBall(x, y, 44, col, 0.9);
+      }
+    }
+    const bcol = s.collide ? [255, 220, 255] : col;
+    burst(t, endT, end.x, end.y, bcol, s.collide ? 26 : 16, s.collide ? 90 : 60, idx * 31 + 5);
+  });
+  ctx.restore();
+}
+
+function drawClash(t) {
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  const cx = 960, cy = 520;
+  // 충돌 직전 기 모으기 (돌진 중 앞쪽 빛)
+  if (t > 8.0 && t < CLASH1) {
+    const k = seg(t, 8.0, CLASH1);
+    ['L', 'D'].forEach(s => {
+      const h = handPos(s, t);
+      glowBall(h.x, h.y, 40 + k * 60, PAL[s].glow, 0.6 + k * 0.4);
+    });
+  }
+  burst(t, CLASH1, cx, cy, [255, 240, 255], 60, 220, 999);
+  burst(t, CLASH1 + 0.08, cx, cy, [255, 200, 120], 30, 160, 998);
+  burst(t, CLASH1 + 0.08, cx, cy, [180, 100, 255], 30, 160, 997);
+  // 충돌 순간 십자 섬광
+  const d = t - CLASH1;
+  if (d >= 0 && d < 0.6) {
+    const a = 1 - d / 0.6;
+    const hg = ctx.createLinearGradient(0, 0, W, 0);
+    hg.addColorStop(0, 'rgba(255,255,255,0)'); hg.addColorStop(0.5, `rgba(255,255,255,${a})`); hg.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = hg; ctx.fillRect(0, cy - 10 * a, W, 20 * a);
+    const vg = ctx.createLinearGradient(0, 0, 0, H);
+    vg.addColorStop(0, 'rgba(255,255,255,0)'); vg.addColorStop(cy / H, `rgba(255,255,255,${a})`); vg.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = vg; ctx.fillRect(cx - 6 * a, 0, 12 * a, H);
+  }
+  ctx.restore();
+}
+
+function beamMeet(t) {
+  // 충돌 지점이 밀고 밀림
+  const k = seg(t, BEAM_START, BEAM_END);
+  return 960 + Math.sin(k * 9) * 110 * (1 - k * 0.5) + Math.sin(k * 23) * 20;
+}
+
+function drawBeams(t) {
+  if (t < 17.2 || t > FLASH + 0.2) return;
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  // 충전 : 입자가 손으로 모여듦
+  const charge = seg(t, 17.2, BEAM_START);
+  ['L', 'D'].forEach((s, si) => {
+    const h = handPos(s, t);
+    const col = PAL[s].glow;
+    if (t < BEAM_START + 0.3) {
+      const r = rng(500 + si);
+      for (let i = 0; i < 40; i++) {
+        const a = r() * Math.PI * 2, dist0 = 120 + r() * 260;
+        const ph = (t * 1.6 + r()) % 1;
+        const d = dist0 * (1 - ph);
+        ctx.fillStyle = rgba(col, ph * 0.9);
+        ctx.beginPath(); ctx.arc(h.x + Math.cos(a) * d, h.y + Math.sin(a) * d, 3, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+    glowBall(h.x, h.y, 50 + charge * 90 + Math.sin(t * 30) * 6, col, 0.6 + charge * 0.4);
+  });
+
+  if (t >= BEAM_START) {
+    const mx = beamMeet(t), my = 500;
+    const grow = easeOut(seg(t, BEAM_START, BEAM_START + 0.35));
+    ['L', 'D'].forEach(s => {
+      const h = handPos(s, t);
+      const col = PAL[s].glow;
+      const ex = lerp(h.x, mx, grow), ey = lerp(h.y, my, grow);
+      const r = rng(Math.floor(t * 40) + (s === 'L' ? 1 : 2));
+      for (let layer = 0; layer < 3; layer++) {
+        const w = [70, 34, 12][layer] * (0.9 + r() * 0.25) * (1 + seg(t, BEAM_START, BEAM_END) * 0.6);
+        ctx.strokeStyle = layer === 2 ? 'rgba(255,255,255,0.95)' : rgba(col, [0.25, 0.6][layer]);
+        ctx.lineWidth = w; ctx.lineCap = 'round';
+        ctx.beginPath(); ctx.moveTo(h.x, h.y); ctx.lineTo(ex, ey); ctx.stroke();
+      }
+      // 빔 주변 전기
+      if (s === 'D') {
+        ctx.strokeStyle = 'rgba(210,150,255,0.8)'; ctx.lineWidth = 2;
+        for (let j = 0; j < 3; j++) {
+          ctx.beginPath(); ctx.moveTo(h.x, h.y);
+          for (let q = 1; q <= 10; q++) {
+            const kk = q / 10;
+            ctx.lineTo(lerp(h.x, ex, kk) + (r() - 0.5) * 10, lerp(h.y, ey, kk) + (r() - 0.5) * 60);
+          }
+          ctx.stroke();
+        }
+      }
+    });
+    if (grow > 0.95) {
+      const pulse = 1 + Math.sin(t * 40) * 0.1;
+      const k = seg(t, BEAM_START, BEAM_END);
+      glowBall(mx, my, (130 + k * 220) * pulse, [255, 230, 255], 1);
+      // 튀는 불꽃
+      const r = rng(Math.floor(t * 30));
+      for (let i = 0; i < 30; i++) {
+        const a = r() * Math.PI * 2, d = r() * (120 + k * 200);
+        const col = r() < 0.5 ? PAL.L.glow : PAL.D.glow;
+        ctx.strokeStyle = rgba(col, 0.9);
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(mx + Math.cos(a) * d * 0.6, my + Math.sin(a) * d * 0.6);
+        ctx.lineTo(mx + Math.cos(a) * d, my + Math.sin(a) * d);
+        ctx.stroke();
+      }
+    }
+  }
+  ctx.restore();
+}
+
+function drawFinale(t) {
+  if (t < FLASH) return;
+  const d = t - FLASH;
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  const mx = beamMeet(BEAM_END);
+  burst(t, FLASH, mx, 500, [255, 255, 255], 90, 420, 4242);
+  // 하늘을 가르는 충격파
+  const ring = easeOut(clamp(d / 2.2)) * 2400;
+  ctx.strokeStyle = `rgba(255,240,255,${0.6 * (1 - clamp(d / 2.2))})`;
+  ctx.lineWidth = 30 * (1 - clamp(d / 2.2)) + 2;
+  ctx.beginPath(); ctx.ellipse(mx, 500, ring, ring * 0.35, 0, 0, Math.PI * 2); ctx.stroke();
+  ctx.restore();
+  // 화이트아웃
+  const white = d < 0.25 ? d / 0.25 : Math.max(0, 1 - (d - 0.25) / 1.6);
+  ctx.fillStyle = `rgba(255,252,245,${white})`;
+  ctx.fillRect(0, 0, W, H);
+}
+
+function drawTitle(t) {
+  const a = smooth(seg(t, 22.6, 23.4)) * (1 - smooth(seg(t, 24.3, 24.9)));
+  if (a <= 0) return;
+  ctx.save();
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.font = '900 132px "Noto Serif KR", "WenQuanYi Zen Hei", serif';
+  ctx.shadowColor = 'rgba(0,0,0,0.6)'; ctx.shadowBlur = 30;
+  const tg = ctx.createLinearGradient(700, 0, 1220, 0);
+  tg.addColorStop(0, '#ffe3a0'); tg.addColorStop(0.5, '#ffffff'); tg.addColorStop(1, '#cfa3ff');
+  ctx.fillStyle = tg;
+  ctx.globalAlpha = a;
+  ctx.fillText('빛과 어둠', 960, 860);
+  ctx.shadowBlur = 0;
+  ctx.font = '700 30px "Noto Serif KR", "WenQuanYi Zen Hei", serif';
+  ctx.fillStyle = 'rgba(255,255,255,0.85)';
+  ctx.fillText('갈라진 하늘의 두 날개', 960, 960);
+  ctx.restore();
+}
+
+function drawVignette() {
+  const g = ctx.createRadialGradient(W / 2, H / 2, H * 0.35, W / 2, H / 2, H * 0.95);
+  g.addColorStop(0, 'rgba(0,0,0,0)');
+  g.addColorStop(1, 'rgba(0,0,0,0.55)');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+}
+
+function drawLetterbox(t) {
+  // 시네마 레터박스
+  const h = 70;
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, W, h); ctx.fillRect(0, H - h, W, h);
+}
+
+// ---------- 메인 렌더 ----------
+function render(t) {
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
+  ctx.shadowBlur = 0;
+
+  const camX = Math.sin(t * 0.15) * 120 + t * 6;
+  const shake = cameraShake(t);
+
+  // 줌: 충돌 순간과 빔 대결 때 살짝 당김
+  const zoom = 1 + 0.06 * Math.exp(-Math.pow(t - CLASH1, 2) * 4) + 0.05 * smooth(seg(t, BEAM_START, FLASH)) * (t < FLASH + 2 ? 1 : 0);
+
+  ctx.save();
+  ctx.translate(W / 2 + shake.x, H / 2 + shake.y);
+  ctx.scale(zoom, zoom);
+  ctx.translate(-W / 2, -H / 2);
+
+  drawSky(t, camX);
+  drawSpire(t, camX);
+  drawMountains(mountainsFar, 'rgba(50,28,70,0.85)', 0.2, camX, 0);
+  for (const c of clouds) if (c.depth < 0.5) drawCloud(c, t, camX, false);
+  drawMountains(mountainsNear, 'rgba(28,14,40,0.95)', 0.35, camX, 40);
+  for (const is of islands) drawIsland(is, t, camX * 0.6);
+  for (const c of clouds) if (c.depth >= 0.5) drawCloud(c, t, camX, false);
+
+  drawClash(t);
+  drawShots(t);
+  drawBeams(t);
+
+  const charge = smooth(seg(t, 17.2, BEAM_START));
+  const beamArm = t > 17.2 && t < FLASH + 1 ? { armAng: 0.05, charge } : {};
+  ['D', 'L'].forEach(s => {
+    const p = warriorPos(s, t);
+    drawWarrior(s, t, p.x, p.y, beamArm);
+  });
+
+  // 앞쪽 구름 (깊이감)
+  ctx.save();
+  for (const c of clouds.slice(0, 3)) {
+    const cc = { ...c, y: 980 + c.depth * 60, sc: c.sc * 1.8, depth: 1.4 };
+    drawCloud(cc, t, camX, true);
+  }
+  ctx.restore();
+
+  ctx.restore();
+
+  drawFinale(t);
+  drawVignette();
+  drawTitle(t);
+  drawLetterbox(t);
+
+  // 페이드 인/아웃
+  const fade = Math.max(1 - seg(t, 0, 1.5), seg(t, 24.2, DURATION));
+  if (fade > 0) { ctx.fillStyle = `rgba(0,0,0,${fade})`; ctx.fillRect(0, 0, W, H); }
+}
+
+window.render = render;
+window.DURATION = DURATION;
+
+// 브라우저에서 직접 열면 실시간 재생 (녹화 모드에서는 ?record)
+if (!location.search.includes('record')) {
+  let start = performance.now();
+  (function loop(now) {
+    const t = ((now - start) / 1000) % DURATION;
+    render(t);
+    requestAnimationFrame(loop);
+  })(start);
+} else {
+  render(0);
+}
+</script>
+</body>
+</html>
