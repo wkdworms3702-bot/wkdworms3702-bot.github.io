@@ -5,53 +5,162 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>부동산 정보 룽숏</title>
 <meta name="description" content="매일 아침 1분 부동산 뉴스 요약 쇼츠">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Black+Han+Sans&family=IBM+Plex+Sans+KR:wght@400;500;700&display=swap" rel="stylesheet">
 <style>
-  :root { --bg:#0e1424; --card:#161e33; --text:#eef1f7; --muted:#a7b0c4; --accent:#ffd600; }
-  * { box-sizing:border-box; }
-  body { margin:0; background:var(--bg); color:var(--text); font-family:"Malgun Gothic","Apple SD Gothic Neo",system-ui,sans-serif; line-height:1.7; }
-  main { max-width:720px; margin:0 auto; padding:56px 20px 40px; }
-  .band { display:inline-block; background:#000; color:var(--accent); font-weight:800; padding:6px 14px; border-radius:8px; font-size:14px; letter-spacing:.5px; }
-  h1 { font-size:36px; margin:18px 0 8px; line-height:1.3; }
-  h1 em { color:var(--accent); font-style:normal; }
-  .lead { color:var(--muted); font-size:18px; margin:0 0 32px; }
-  .card { background:var(--card); border-radius:16px; padding:22px 24px; margin-bottom:16px; }
-  .card h2 { font-size:18px; margin:0 0 8px; }
-  .card p, .card li { color:var(--muted); margin:0; }
-  ul { padding-left:20px; margin:0; }
-  a { color:var(--accent); }
-  footer { color:var(--muted); font-size:14px; border-top:1px solid #253050; margin-top:36px; padding-top:20px; }
-  .en { font-size:14px; color:var(--muted); margin-top:6px; }
+  :root {
+    --concrete: #E6E9E3;
+    --slab: #D5DAD2;
+    --ink: #1B2420;
+    --soft: #56625B;
+    --sign: #FFD600;
+    --up: #D8322A;
+    --down: #2457C5;
+    --display: "Black Han Sans", "IBM Plex Sans KR", sans-serif;
+    --body: "IBM Plex Sans KR", "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body { margin: 0; background: var(--concrete); color: var(--ink); font-family: var(--body); font-size: 17px; line-height: 1.7; word-break: keep-all; }
+  a { color: inherit; text-decoration-thickness: 2px; text-underline-offset: 3px; }
+  a:focus-visible { outline: 3px solid var(--down); outline-offset: 3px; border-radius: 2px; }
+
+  .strip { background: var(--sign); color: var(--ink); font-weight: 700; font-size: 15px; }
+  .strip .wrap { display: flex; justify-content: space-between; gap: 16px; padding-top: 10px; padding-bottom: 10px; }
+  .wrap { max-width: 1040px; margin: 0 auto; padding-left: 24px; padding-right: 24px; }
+
+  /* 히어로 */
+  .hero { display: grid; grid-template-columns: 1.15fr .85fr; gap: 56px; align-items: center; padding-top: 72px; padding-bottom: 88px; }
+  .hero h1 { font-family: var(--display); font-weight: 400; font-size: clamp(44px, 7vw, 84px); line-height: 1.08; letter-spacing: -.01em; margin: 0 0 28px; }
+  .hero .lead { font-size: 19px; color: var(--soft); max-width: 30em; margin: 0; }
+  .hero .en { font-size: 15px; color: var(--soft); max-width: 34em; margin: 20px 0 0; }
+
+  /* 쇼츠 화면 */
+  .phone { justify-self: center; width: min(300px, 100%); aspect-ratio: 9 / 16; background: var(--ink); border-radius: 34px; padding: 14px; box-shadow: 0 30px 60px -30px rgba(27,36,32,.55); }
+  .screen { position: relative; height: 100%; border-radius: 22px; background: #26312B; color: #fff; display: flex; flex-direction: column; padding: 22px 18px 18px; overflow: hidden; }
+  .screen .tag { align-self: flex-start; background: var(--sign); color: var(--ink); font-weight: 700; font-size: 12px; padding: 3px 9px; border-radius: 6px; }
+  .screen .title { font-family: var(--display); font-size: 30px; line-height: 1.15; margin: 14px 0 0; }
+  .screen ol { list-style: none; margin: auto 0 0; padding: 0; display: grid; gap: 8px; }
+  .screen li { display: grid; grid-template-columns: 44px 1fr; align-items: baseline; padding: 9px 10px; border-radius: 10px; background: rgba(255,255,255,.06); font-size: 14px; transition: background .3s; }
+  .screen li time { font-size: 12px; color: #AFC0B5; font-variant-numeric: tabular-nums; }
+  .screen li.on { background: rgba(255,214,0,.18); }
+  .screen .bar { height: 4px; border-radius: 2px; background: rgba(255,255,255,.18); margin-top: 14px; overflow: hidden; }
+  .screen .bar span { display: block; height: 100%; width: 100%; background: var(--sign); transform-origin: left; }
+  .screen .note { font-size: 11px; color: #AFC0B5; margin-top: 8px; text-align: right; }
+
+  /* 제작 과정 */
+  .how { background: var(--slab); padding: 72px 0; }
+  .how h2, .rules h2 { font-family: var(--display); font-weight: 400; font-size: 32px; line-height: 1.2; margin: 0 0 32px; }
+  .steps { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 0; counter-reset: s; }
+  .steps li { counter-increment: s; padding: 0 28px 0 0; border-top: 4px solid var(--ink); padding-top: 18px; }
+  .steps li::before { content: counter(s); display: block; font-family: var(--display); font-size: 48px; line-height: 1; margin-bottom: 12px; }
+  .steps h3 { font-size: 19px; margin: 0 0 6px; }
+  .steps p { margin: 0; color: var(--soft); }
+
+  /* 원칙 */
+  .rules { padding-top: 72px; padding-bottom: 40px; }
+  .rules dl { margin: 0; display: grid; grid-template-columns: 220px 1fr; max-width: 820px; }
+  .rules dt, .rules dd { padding: 16px 0; border-bottom: 1px solid #BFC6BC; margin: 0; }
+  .rules dt { font-weight: 700; }
+  .rules dd { color: var(--soft); }
+  .mark-up { color: var(--up); font-weight: 700; }
+  .mark-down { color: var(--down); font-weight: 700; }
+
+  footer { padding: 40px 0 56px; color: var(--soft); font-size: 15px; }
+  footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px 32px; }
+  footer .mail { color: var(--ink); font-weight: 700; font-size: 17px; }
+
+  @media (max-width: 820px) {
+    .hero { grid-template-columns: 1fr; gap: 48px; padding-top: 48px; padding-bottom: 64px; }
+    .steps { grid-template-columns: 1fr; gap: 36px; }
+    .rules dl { grid-template-columns: 1fr; }
+    .rules dt { border-bottom: 0; padding-bottom: 0; }
+    .rules dd { padding-top: 4px; }
+    .strip .wrap span:last-child { display: none; }
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .screen .bar span { animation: play 9s linear .6s both; }
+    @keyframes play { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+  }
 </style>
 </head>
 <body>
+<div class="strip"><div class="wrap"><span>매일 아침, 1분 부동산 뉴스</span><span>YouTube 쇼츠</span></div></div>
+
 <main>
-  <span class="band">매일 아침 1분</span>
-  <h1>부동산 뉴스,<br><em>1분 쇼츠</em>로 끝내기</h1>
-  <p class="lead">부동산 정보 룽숏은 그날의 집값·매물·정책 뉴스를 골라 1분 이내 YouTube 쇼츠로 요약해 올리는 개인 채널 운영 도구입니다.</p>
+  <section class="wrap hero">
+    <div>
+      <h1>밤사이 나온 부동산 뉴스, 아침 1분이면 다 봅니다</h1>
+      <p class="lead">부동산 정보 룽숏은 그날의 집값·정책·청약 소식 가운데 세 가지를 골라 1분 안에 보는 YouTube 쇼츠로 요약해 올리는 개인 채널 운영 도구입니다.</p>
+      <p class="en">A personal tool that summarizes daily Korean real-estate news into short videos and uploads them to the operator's own YouTube channel.</p>
+    </div>
 
-  <div class="card">
-    <h2>무엇을 하나요?</h2>
-    <ul>
-      <li>매일 공개된 부동산 뉴스 헤드라인을 모아 주요 소식 3가지를 고릅니다.</li>
-      <li>AI 음성과 자동 편집으로 짧은 요약 영상을 만듭니다.</li>
-      <li>운영자 본인의 YouTube 채널에 영상을 업로드합니다.</li>
-    </ul>
-    <p class="en">A personal tool that summarizes daily Korean real-estate news into short videos and uploads them to the operator's own YouTube channel.</p>
-  </div>
+    <div class="phone" aria-label="쇼츠 화면 예시: 1분 동안 세 가지 소식을 20초씩 다룹니다">
+      <div class="screen">
+        <span class="tag">오늘의 1분</span>
+        <p class="title">아침에 꼭 볼 부동산 소식 3</p>
+        <ol id="clips">
+          <li data-at="0"><time>0:00</time>집값 흐름</li>
+          <li data-at="20"><time>0:20</time>새로 나온 정책</li>
+          <li data-at="40"><time>0:40</time>청약·매물 소식</li>
+        </ol>
+        <div class="bar"><span id="bar"></span></div>
+        <p class="note">예시 화면 · 1:00</p>
+      </div>
+    </div>
+  </section>
 
-  <div class="card">
-    <h2>안내</h2>
-    <p>영상은 뉴스 요약이며 투자 권유가 아닙니다. 모든 영상에는 출처 언론사를 표기하고, AI 음성으로 제작되었음을 밝힙니다.</p>
-  </div>
+  <section class="how">
+    <div class="wrap">
+      <h2>영상은 이렇게 만들어집니다</h2>
+      <ol class="steps">
+        <li><h3>뉴스 모으기</h3><p>매일 공개된 부동산 뉴스 헤드라인을 모읍니다.</p></li>
+        <li><h3>세 가지 고르기</h3><p>그중 주요 소식 세 가지를 고르고 짧게 요약합니다.</p></li>
+        <li><h3>쇼츠로 올리기</h3><p>AI 음성과 자동 편집으로 1분 이내 영상을 만들어 운영자 본인의 YouTube 채널에 올립니다.</p></li>
+      </ol>
+    </div>
+  </section>
 
-  <div class="card">
-    <h2>문의</h2>
-    <p><a href="mailto:wkdworms1234@gmail.com">wkdworms1234@gmail.com</a></p>
-  </div>
-
-  <footer>
-    <a href="privacy.html">개인정보처리방침 (Privacy Policy)</a> · © 2026 부동산 정보 룽숏
-  </footer>
+  <section class="wrap rules">
+    <h2>지키는 원칙</h2>
+    <dl>
+      <dt>투자 권유가 아닙니다</dt>
+      <dd>영상은 뉴스 요약입니다. 시세 표기는 <span class="mark-up">상승은 빨강</span>, <span class="mark-down">하락은 파랑</span>으로 사실만 전합니다.</dd>
+      <dt>출처를 밝힙니다</dt>
+      <dd>모든 영상에 원문 기사를 낸 언론사를 표기합니다.</dd>
+      <dt>AI 음성을 알립니다</dt>
+      <dd>AI 음성으로 제작한 영상임을 영상과 설명란에 밝힙니다.</dd>
+    </dl>
+  </section>
 </main>
+
+<footer>
+  <div class="wrap">
+    <div>문의 <a class="mail" href="mailto:wkdworms1234@gmail.com">wkdworms1234@gmail.com</a></div>
+    <div><a href="privacy.html">개인정보처리방침 (Privacy Policy)</a> · © 2026 부동산 정보 룽숏</div>
+  </div>
+</footer>
+
+<script>
+  // 진행 막대에 맞춰 지금 재생 중인 소식을 강조합니다 (9초 = 영상 1분)
+  (function () {
+    var items = document.querySelectorAll('#clips li');
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    var start = null, total = 9000, delay = 600;
+    function tick(t) {
+      if (start === null) start = t + delay;
+      var sec = Math.max(0, Math.min(60, (t - start) / total * 60));
+      items.forEach(function (li, i) {
+        var a = +li.dataset.at;
+        li.classList.toggle('on', sec >= a && sec < a + 20 && t >= start);
+      });
+      if (t - start < total) requestAnimationFrame(tick);
+      else items.forEach(function (li) { li.classList.remove('on'); });
+    }
+    requestAnimationFrame(tick);
+  })();
+</script>
 </body>
 </html>
